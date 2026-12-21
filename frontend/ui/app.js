@@ -195,7 +195,7 @@ function loadTrainer() {
   const raw = store.get(KEYS.trainer);
   if (Array.isArray(raw)) {
     for (const e of raw.slice(0, 200)) {
-      if (Array.isArray(e) && typeof e[0] === 'string' && e[0].length <= 40 && isObj(e[1]) && Number.isFinite(e[1].best) && Number.isInteger(e[1].count)) {
+      if (Array.isArray(e) && typeof e[0] === 'string' && e[0].length <= 40 && isObj(e[1]) && Number.isFinite(e[1].best) && e[1].best >= 0 && Number.isSafeInteger(e[1].count) && e[1].count > 0) {
         m.set(e[0], { best: e[1].best, count: e[1].count });
       }
     }
@@ -424,6 +424,7 @@ function showSolvedModal(info) {
   const { solve, effTime, n, isPb, isPbAo5, ao5, dailyDay } = info;
   $('#solvedTitle').textContent = dailyDay !== null ? t('dailyDone', { n: St.dailyNumber(dailyDay) }) : t('solved');
   $('#solvedTime').textContent = St.fmt(effTime);
+  $('#solvedAgain span').textContent = t(solve.k === 't' ? 'trNext' : 'again');
   const tps = solve.t > 0 && solve.m > 0 ? (solve.m / (solve.t / 1000)).toFixed(2) : null;
   const meta = [`${n}×${n}`, t('movesN', { n: solve.m })];
   if (tps) meta.push(t('tps', { v: tps }));
@@ -569,13 +570,12 @@ function unlock(id) {
 }
 
 function checkAchievements() {
-  const pll = new Set(catalog.filter((c) => c.cat === 'pll').map((c) => c.name));
-  const tCases = [...trainerStats.keys()];
+  const completed = catalog.filter((c) => c.cat !== 'pattern' && St.trainerBest(trainerStats.get(c.name)) !== null);
   const got = St.earned({
     solves,
     dailyDays: [...daily.keys()],
-    trainerCases: tCases.length,
-    pllCases: tCases.filter((c) => pll.has(c)).length,
+    trainerCases: completed.length,
+    pllCases: completed.filter((c) => c.cat === 'pll').length,
   });
   for (const id of got) unlock(id);
 }
@@ -1274,37 +1274,80 @@ async function watchSolve(day, rank, button) {
 let trainerTab = 'pll';
 let trainerAuf = false;
 let trainerHide = false;
+let trainerQuery = '';
+let trainerUnsolved = false;
+
+function caseDiagram(c) {
+  if (c.cat === 'pattern') return null;
+  const preview = St.trainerPreview(c.facelets);
+  if (!preview) return null;
+  const palette = STICKER_PALETTES[settings.scheme];
+  return h('span', { class: 'case-diagram', 'aria-hidden': 'true' }, ...preview.map((face) => {
+    const sticker = h('i');
+    if (face !== null) {
+      sticker.style.backgroundColor = c.cat === 'oll' && face !== 'U' ? '#4c5265' : palette['UDRLFB'.indexOf(face)];
+    }
+    return sticker;
+  }));
+}
 
 function buildTrainer() {
   const tabs = h('div', { class: 'tabs', role: 'tablist' },
     ...[['pll', t('trPll')], ['oll', t('trOll')], ['pattern', t('trPatterns')]].map(([id, label]) =>
-      h('button', { class: 'tab', type: 'button', role: 'tab', 'aria-selected': String(trainerTab === id), text: label, on: { click: () => { trainerTab = id; renderPanel('trainer'); } } })));
+      h('button', { class: 'tab', type: 'button', role: 'tab', 'aria-selected': String(trainerTab === id), text: label, on: { click: () => { trainerTab = id; trainerQuery = ''; trainerUnsolved = false; renderPanel('trainer'); } } })));
   const isPattern = trainerTab === 'pattern';
   const grid = h('div', { class: 'cases' });
-  catalog.forEach((c, i) => {
-    if (c.cat !== trainerTab) return;
-    const st = trainerStats.get(c.name);
-    grid.append(h('button', {
-      class: `case${st ? ' done' : ''}`, type: 'button', 'aria-current': String(S.trainer === i),
-      on: { click: () => pickCase(i) },
-    }, h('b', { text: c.name.replace('OLL ', '') }), h('small', { text: st && Number.isFinite(st.best) && st.best < 9e9 ? St.fmt(st.best) : ' ' })));
-  });
+  const cases = catalog.map((c, i) => ({ c, i })).filter(({ c }) => c.cat === trainerTab);
+  const completed = cases.filter(({ c }) => St.trainerBest(trainerStats.get(c.name)) !== null).length;
+  const empty = h('p', { class: 'muted small', role: 'status', text: t('trEmpty') });
+  const refreshCases = () => {
+    const query = trainerQuery.trim().toLowerCase();
+    const visible = cases.filter(({ c }) => c.name.toLowerCase().includes(query) &&
+      (isPattern || !trainerUnsolved || St.trainerBest(trainerStats.get(c.name)) === null));
+    grid.replaceChildren(...visible.map(({ c, i }) => {
+      const st = trainerStats.get(c.name);
+      const best = St.trainerBest(st);
+      return h('button', {
+        class: `case${best !== null ? ' done' : ''}`, type: 'button', 'aria-current': String(S.trainer === i),
+        'aria-label': `${c.name}${best !== null ? `, ${t('trBest', { t: St.fmt(best) })}` : ''}`,
+        on: { click: () => pickCase(i) },
+      }, caseDiagram(c), h('b', { text: c.name.replace('OLL ', '') }), h('small', { text: best !== null ? St.fmt(best) : !isPattern && st ? 'DNF' : ' ' }));
+    }));
+    empty.hidden = visible.length > 0;
+  };
+  const search = h('input', { type: 'search', placeholder: t('trSearch'), 'aria-label': t('trSearch'), maxlength: 40,
+    on: { input: (e) => { trainerQuery = e.target.value; refreshCases(); } } });
+  search.value = trainerQuery;
+  refreshCases();
 
   const parts = [tabs, h('p', { class: 'muted small', text: isPattern ? t('trPatternsIntro') : t('trPick') })];
   if (!isPattern) {
+    const next = St.nextTrainerCase(catalog, trainerStats, trainerTab, S.trainer);
+    parts.push(h('div', { class: 'card trainer-progress' },
+      h('div', { class: 'row between' }, h('b', { text: t('trProgress', { n: completed, total: cases.length }) }),
+        h('span', { class: 'muted small', text: `${cases.length ? Math.round(completed / cases.length * 100) : 0}%` })),
+      h('progress', { max: Math.max(cases.length, 1), value: completed, 'aria-label': t('trProgress', { n: completed, total: cases.length }) }),
+      h('button', { class: 'btn primary', type: 'button', disabled: next === null, on: { click: () => practiceNext(trainerTab, S.trainer) } },
+        icon('play'), next === null ? t('trNext') : t('trNextNamed', { name: catalog[next].name })),
+      h('p', { class: 'muted small', text: t('trNextHint') })));
     parts.push(h('div', { class: 'field' },
       h('label', { for: 'aufToggle' }, t('trAuf'), h('small', { text: t('trAufHint') })),
       switchEl('aufToggle', trainerAuf, (v) => { trainerAuf = v; })));
   }
-  parts.push(sec(null, grid));
+  parts.push(sec(null, search, isPattern ? null : h('div', { class: 'field' },
+    h('label', { for: 'trUnsolved' }, t('trUnsolved')),
+    switchEl('trUnsolved', trainerUnsolved, (v) => { trainerUnsolved = v; refreshCases(); })), grid, empty));
 
   const cur = catalog[S.trainer];
   if (cur && cur.cat === trainerTab) {
+    const record = trainerStats.get(cur.name);
+    const best = St.trainerBest(record);
     const alg = h('div', { class: `alg${trainerHide && !isPattern ? ' blur' : ''}`, text: cur.moves });
     parts.unshift(h('div', { class: 'card' },
       h('div', { class: 'row between' }, h('b', { text: cur.name }),
         isPattern ? null : h('button', { class: 'icon-btn sm', type: 'button', 'aria-label': t('trHideAlg'), 'aria-pressed': String(trainerHide), on: { click: () => { trainerHide = !trainerHide; renderPanel('trainer', true); } } }, icon('eye'))),
       alg,
+      !isPattern && record ? h('p', { class: 'muted small', text: [t('trAttempts', { n: record.count }), best !== null ? t('trBest', { t: St.fmt(best) }) : 'DNF'].join(' · ') }) : null,
       h('div', { class: 'row wrap sec' },
         h('button', { class: 'btn', type: 'button', on: { click: () => pickCase(S.trainer) } }, icon('reset'), t('trAgain')),
         isPattern ? null : h('button', { class: 'btn', type: 'button', on: { click: randomCase } }, icon('dice'), t('trRandom')),
@@ -1323,6 +1366,16 @@ function pickCase(i) {
 function randomCase() {
   const pool = catalog.map((c, i) => [c, i]).filter(([c, i]) => c.cat === trainerTab && i !== S.trainer);
   if (pool.length) pickCase(pool[(Math.random() * pool.length) | 0][1]);
+}
+
+function practiceNext(category, current) {
+  const next = St.nextTrainerCase(catalog, trainerStats, category, current);
+  if (next === null) return;
+  trainerTab = category;
+  trainerQuery = '';
+  trainerUnsolved = false;
+  pickCase(next);
+  if (currentPanel === 'trainer') renderPanel('trainer', true);
 }
 
 // Algorithm lab ----------------------------------------------------------------
@@ -1534,10 +1587,15 @@ function switchEl(id, value, onChange) {
   return h('span', { class: 'switch' }, input, h('span'));
 }
 
-const SCHEME_PREVIEW = [
-  ['#ffffff', '#008c38', '#b81205'], ['#fafaff', '#1acc59', '#eb1a33'], ['#ffffff', '#009e73', '#d55e00'],
-  ['#f7f5f0', '#8cdba8', '#f2858c'], ['#ebebeb', '#d1d1d6', '#b3b3b8'],
+// Match the engine's SCHEMES order (U, D, R, L, F, B).
+const STICKER_PALETTES = [
+  ['#ffffff', '#ffd600', '#b81205', '#ff5900', '#008c38', '#0045ad'],
+  ['#fafaff', '#ffe61a', '#eb1a33', '#ff800d', '#1acc59', '#1a73ff'],
+  ['#ffffff', '#f0e342', '#d55e00', '#e69e00', '#009e73', '#0073b3'],
+  ['#f7f5f0', '#ffe88c', '#f2858c', '#ffb880', '#8cdba8', '#8fb3f2'],
+  ['#ebebeb', '#333338', '#b3b3b8', '#737378', '#d1d1d6', '#525257'],
 ];
+const SCHEME_PREVIEW = STICKER_PALETTES.map((colors) => [colors[0], colors[4], colors[2]]);
 
 function buildSettings() {
   const field = (label, hint, control) => h('div', { class: 'field' }, h('div', { class: 'lbl' }, label, hint ? h('small', { text: hint }) : null), control);
@@ -1886,7 +1944,10 @@ $('#solvedClose').addEventListener('click', () => $('#solvedModal').close());
 $('#solvedAgain').addEventListener('click', () => {
   $('#solvedModal').close();
   if (lastSolved && lastSolved.dailyDay !== null) openPanel('daily');
-  else if (S.mode.startsWith('trainer:')) randomCase();
+  else if (lastSolved?.solve.k === 't') {
+    const index = catalog.findIndex((c) => c.name === lastSolved.solve.c);
+    if (index >= 0) practiceNext(catalog[index].cat, index);
+  }
   else doScramble();
 });
 $('#solvedShare').addEventListener('click', shareSolved);

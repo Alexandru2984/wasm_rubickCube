@@ -4,7 +4,7 @@
 
 use crate::bridge::{self, json_array, json_str, Json, PlayerOp, UiCommand};
 use crate::cube::{
-    apply_move_instant, max_coord, rotate_grid, snap_rotation, spawn_cube, CubeAssets, CubeMove, GridPos,
+    apply_moves_instant, max_coord, rotate_grid, snap_rotation, spawn_cube, CubeAssets, CubeMove, GridPos,
     BACKGROUND_COUNT, LAYER_ALL, SCHEMES,
 };
 use crate::input::{OrbitCamera, PointerState};
@@ -473,9 +473,7 @@ pub fn setup(
 /// Rebuilds the cube from the saved history, so a reload loses nothing.
 pub fn restore_state(mut s: Session, mut cubies: Query<(&mut GridPos, &mut Transform)>) {
     let (history, redo) = persist::load_moves(s.size.0);
-    for mv in &history {
-        apply_move_instant(&mut cubies, mv);
-    }
+    apply_moves_instant(&mut cubies, &history);
     s.history.0 = history;
     s.redo.0 = redo;
 }
@@ -769,8 +767,8 @@ pub fn apply_pending(mut s: Session, mut cubies: Query<(&mut GridPos, &mut Trans
                 s.game.phase = Phase::Scrambling;
                 s.queue.0.extend(moves.into_iter().map(|m| (m, true)));
             } else {
+                apply_moves_instant(&mut cubies, &moves);
                 for mv in &moves {
-                    apply_move_instant(&mut cubies, mv);
                     s.push_history(*mv);
                 }
                 ready = true;
@@ -779,16 +777,16 @@ pub fn apply_pending(mut s: Session, mut cubies: Query<(&mut GridPos, &mut Trans
         SceneOp::ScrambleInstant { moves } => {
             s.game.mode = Mode::Scramble;
             s.game.scramble = format_alg(&moves, n);
+            apply_moves_instant(&mut cubies, &moves);
             for mv in &moves {
-                apply_move_instant(&mut cubies, mv);
                 s.push_history(*mv);
             }
             ready = true;
         }
         SceneOp::Setup { moves, ready: arm } => {
             s.game.scramble = format_alg(&moves, n);
+            apply_moves_instant(&mut cubies, &moves);
             for mv in &moves {
-                apply_move_instant(&mut cubies, mv);
                 s.push_history(*mv);
             }
             if arm {
@@ -797,15 +795,14 @@ pub fn apply_pending(mut s: Session, mut cubies: Query<(&mut GridPos, &mut Trans
             }
         }
         SceneOp::Trainer { case, auf } => {
-            let alg = trainer::alg_moves(case);
             let pattern = ALGS[case].category == Category::Pattern;
-            let mut setup = if pattern { alg } else { trainer::inverse_alg(&alg) };
+            let mut setup = trainer::case_setup(case);
             if auf && !pattern {
                 let quarters = [-1i8, 1, 2][(random_seed() % 3) as usize];
                 setup.push(CubeMove::new(1, max_coord(3), 1, quarters));
             }
+            apply_moves_instant(&mut cubies, &setup);
             for mv in &setup {
-                apply_move_instant(&mut cubies, mv);
                 s.push_history(*mv);
             }
             s.trainer.current = Some(case);
@@ -814,8 +811,8 @@ pub fn apply_pending(mut s: Session, mut cubies: Query<(&mut GridPos, &mut Trans
             ready = !pattern;
         }
         SceneOp::Replay { day, scramble, solution } => {
+            apply_moves_instant(&mut cubies, &scramble);
             for mv in &scramble {
-                apply_move_instant(&mut cubies, mv);
                 s.push_history(*mv);
             }
             s.game.scramble = format_alg(&scramble, 3);
@@ -1052,9 +1049,14 @@ pub fn keep_awake(s: Session, mut redraw: EventWriter<RequestRedraw>) {
 // ── State mirrored to the page ────────────────────────────────────────────────
 
 fn catalog_json() -> String {
-    let algs = json_array(
-        ALGS.iter().map(|a| Json::new().str("name", a.name).str("cat", a.category.code()).str("moves", a.moves).done()),
-    );
+    let algs = json_array(ALGS.iter().enumerate().map(|(i, a)| {
+        Json::new()
+            .str("name", a.name)
+            .str("cat", a.category.code())
+            .str("moves", a.moves)
+            .str("facelets", &trainer::case_facelets(i))
+            .done()
+    }));
     Json::new().raw("algs", &algs).done()
 }
 

@@ -43,6 +43,43 @@ test('best rolling average', () => {
   assert.equal(St.bestAverage(s, 5), 10_000);
 });
 
+test('trainer practice prioritizes unsolved, then least practiced and slower cases', () => {
+  const catalog = [
+    { name: 'Aa', cat: 'pll' }, { name: 'OLL 1', cat: 'oll' }, { name: 'Ab', cat: 'pll' },
+    { name: 'E', cat: 'pll' }, { name: 'F', cat: 'pll' }, { name: 'Checkerboard', cat: 'pattern' },
+  ];
+  const stats = new Map([
+    ['Aa', { best: 1100, count: 2 }], ['Ab', { best: 9e9, count: 1 }], ['F', { best: 3100, count: 2 }],
+  ]);
+  assert.equal(St.trainerBest(stats.get('Ab')), null, 'legacy DNF sentinel');
+  assert.equal(St.trainerBest({ best: 0 }), 0);
+  assert.equal(St.trainerBest(undefined), null);
+  assert.equal(St.nextTrainerCase(catalog, stats, 'pll', -1), 3, 'unattempted case');
+  assert.equal(St.nextTrainerCase(catalog, stats, 'pll', 3), 2, 'exclude current case');
+  stats.set('E', { best: 600, count: 1 });
+  assert.equal(St.nextTrainerCase(catalog, stats, 'pll', -1), 2, 'DNF has no valid solve');
+  stats.set('Ab', { best: 5000, count: 3 });
+  assert.equal(St.nextTrainerCase(catalog, stats, 'pll', -1), 3, 'least practiced');
+  assert.equal(St.nextTrainerCase(catalog, stats, 'pll', 3), 4, 'slower best on equal attempts');
+  assert.equal(St.nextTrainerCase(catalog, stats, 'oll', -1), 1, 'original catalog index');
+  assert.equal(St.nextTrainerCase(catalog, stats, 'pattern', -1), null);
+  assert.equal(St.nextTrainerCase(catalog, stats, 'oll', 1), null);
+});
+
+test('trainer preview presents side strips around the top face', () => {
+  const facelets = 'U'.repeat(9) + 'RUF' + 'R'.repeat(6) + 'FLB' + 'F'.repeat(6) + 'D'.repeat(9) + 'LDU' + 'L'.repeat(6) + 'BRD' + 'B'.repeat(6);
+  assert.deepEqual(St.trainerPreview(facelets), [
+    null, 'D', 'R', 'B', null,
+    'L', 'U', 'U', 'U', 'F',
+    'D', 'U', 'U', 'U', 'U',
+    'U', 'U', 'U', 'U', 'R',
+    null, 'F', 'L', 'B', null,
+  ]);
+  assert.equal(St.trainerPreview('U'.repeat(53)), null);
+  assert.equal(St.trainerPreview('U'.repeat(54) + '\n'), null);
+  assert.equal(St.trainerPreview(undefined), null);
+});
+
 test('streak counts back from today or yesterday', () => {
   assert.equal(St.streak([100, 101, 102], 102), 3);
   assert.equal(St.streak([100, 101, 102], 103), 3, 'today not done yet');

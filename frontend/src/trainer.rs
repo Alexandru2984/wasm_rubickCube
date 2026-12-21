@@ -6,8 +6,9 @@
 //! algorithm itself is applied to a solved cube. Tests verify every entry
 //! structurally (F2L preserved, category matches, pattern looks right).
 
-use crate::cube::CubeMove;
+use crate::cube::{apply_sequence, solved_scene, CubeMove};
 use crate::notation::parse_alg;
+use crate::solver::scene_to_facelets;
 use bevy::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,6 +47,29 @@ pub fn alg_moves(i: usize) -> Vec<CubeMove> {
 /// Inverse of an algorithm: the moves inverted, in reverse order.
 pub fn inverse_alg(moves: &[CubeMove]) -> Vec<CubeMove> {
     moves.iter().rev().map(|m| m.inverse()).collect()
+}
+
+/// The same initial state is used for the live drill and its preview.
+pub fn case_setup(i: usize) -> Vec<CubeMove> {
+    let moves = alg_moves(i);
+    if ALGS[i].category == Category::Pattern {
+        moves
+    } else {
+        inverse_alg(&moves)
+    }
+}
+
+/// Facelets in U, R, F, D, L, B order, relative to the current centers.
+pub fn case_facelets(i: usize) -> String {
+    let moves = case_setup(i);
+    let scene: Vec<_> = solved_scene(3)
+        .into_iter()
+        .map(|(p, q)| {
+            let (p, q) = apply_sequence(p, q, &moves);
+            (p / 2, q)
+        })
+        .collect();
+    scene_to_facelets(&scene).expect("valid trainer case (checked in tests)")
 }
 
 #[rustfmt::skip]
@@ -143,8 +167,7 @@ pub const ALGS: &[Alg] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cube::{apply_sim, solved_scene};
-    use crate::solver::scene_to_facelets;
+    use crate::cube::apply_sim;
 
     const SOLVED: &str = "UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB";
 
@@ -165,6 +188,15 @@ mod tests {
     fn all_algs_parse() {
         for (i, alg) in ALGS.iter().enumerate() {
             assert!(!alg_moves(i).is_empty(), "{} is empty", alg.name);
+        }
+    }
+
+    #[test]
+    fn case_previews_match_the_exact_setup() {
+        for (i, alg) in ALGS.iter().enumerate() {
+            let expected = facelets_after(&case_setup(i));
+            assert_ne!(expected, SOLVED, "{}", alg.name);
+            assert_eq!(case_facelets(i), expected, "{}", alg.name);
         }
     }
 

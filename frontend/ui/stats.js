@@ -61,6 +61,44 @@ export function bestSingle(solves) {
   return best;
 }
 
+/** Old trainer records encode an absent personal best as 9e9. */
+export function trainerBest(record) {
+  return record && Number.isFinite(record.best) && record.best >= 0 && record.best < 9e9 ? record.best : null;
+}
+
+/** Top face surrounded by the four adjacent sticker strips; null corners
+ * keep the five-by-five grid aligned when viewed from above.
+ */
+export function trainerPreview(facelets) {
+  if (typeof facelets !== 'string' || facelets.length !== 54 || !/^[URFDLB]{54}$/.test(facelets)) return null;
+  return [
+    -1, 47, 46, 45, -1,
+    36, 0, 1, 2, 11,
+    37, 3, 4, 5, 10,
+    38, 6, 7, 8, 9,
+    -1, 18, 19, 20, -1,
+  ].map((i) => i < 0 ? null : facelets[i]);
+}
+
+/** Prioritize cases without a successful solve, then the least practiced.
+ * Break ties with the slower personal best and keep catalog indices intact.
+ */
+export function nextTrainerCase(catalog, stats, category, current) {
+  if (category !== 'pll' && category !== 'oll') return null;
+  const candidates = catalog.map((c, i) => ({ i, c })).filter(({ i, c }) => c.cat === category && i !== current);
+  const rank = ({ c }) => {
+    const record = stats.get(c.name);
+    const best = trainerBest(record);
+    return [best === null ? 0 : 1, record?.count || 0, -(best ?? 0)];
+  };
+  candidates.sort((a, b) => {
+    const [ac, an, at] = rank(a);
+    const [bc, bn, bt] = rank(b);
+    return ac - bc || an - bn || at - bt;
+  });
+  return candidates[0]?.i ?? null;
+}
+
 /** Best rolling average of k (null if never reached). */
 export function bestAverage(solves, k) {
   let best = null;

@@ -144,6 +144,7 @@ pub fn snap_rotation(q: Quat) -> Quat {
 }
 
 /// Applies a move to one cubie (position + orientation), if it's affected.
+#[cfg(test)]
 pub fn apply_to(pos: &mut IVec3, rot: &mut Quat, mv: &CubeMove) {
     if !mv.affects(pos[mv.axis as usize]) {
         return;
@@ -152,23 +153,44 @@ pub fn apply_to(pos: &mut IVec3, rot: &mut Quat, mv: &CubeMove) {
     *rot = snap_rotation(Quat::from_axis_angle(mv.rotation_axis(), mv.angle()) * *rot);
 }
 
-/// Applies a move without animation to the live scene.
-pub fn apply_move_instant(cubies: &mut Query<(&mut GridPos, &mut Transform)>, mv: &CubeMove) {
+/// Accumulate a sequence's net rotation on two integer basis vectors and
+/// convert to a quaternion only once per cubie.
+pub fn apply_sequence(mut p: IVec3, mut r: Quat, moves: &[CubeMove]) -> (IVec3, Quat) {
+    let mut x = IVec3::X;
+    let mut y = IVec3::Y;
+    for mv in moves {
+        if mv.affects(p[mv.axis as usize]) {
+            p = rotate_grid(p, mv.axis, mv.quarters);
+            x = rotate_grid(x, mv.axis, mv.quarters);
+            y = rotate_grid(y, mv.axis, mv.quarters);
+        }
+    }
+    if x != IVec3::X || y != IVec3::Y {
+        let delta = Quat::from_mat3(&Mat3::from_cols(x.as_vec3(), y.as_vec3(), x.cross(y).as_vec3()));
+        r = snap_rotation(delta * r);
+    }
+    (p, r)
+}
+
+/// Applies a sequence without animation to the live scene.
+pub fn apply_moves_instant(cubies: &mut Query<(&mut GridPos, &mut Transform)>, moves: &[CubeMove]) {
+    if moves.is_empty() {
+        return;
+    }
     for (mut gp, mut tf) in cubies.iter_mut() {
-        let mut p = gp.0;
-        let mut r = tf.rotation;
-        apply_to(&mut p, &mut r, mv);
-        if p != gp.0 || r != tf.rotation {
+        let (p, r) = apply_sequence(gp.0, tf.rotation, moves);
+        if p != gp.0 {
             gp.0 = p;
             tf.translation = p.as_vec3() * 0.5;
+        }
+        if r != tf.rotation {
             tf.rotation = r;
         }
     }
 }
 
 /// Solved scene for an n x n cube (surface cubies only, identity orientation),
-/// as plain data — used by tests and by the solver checks.
-#[cfg(test)]
+/// as plain data, used by the trainer case previews and solver checks.
 pub fn solved_scene(n: i32) -> Vec<(IVec3, Quat)> {
     let max = max_coord(n);
     let mut v = Vec::new();
@@ -443,6 +465,121 @@ mod tests {
                 assert_eq!(a.0, b.0);
                 assert!(a.1.angle_between(b.1) < 1e-4);
             }
+        }
+    }
+
+    fn test_world(n: i32) -> World {
+        let mut world = World::new();
+        world.spawn_batch(
+            solved_scene(n)
+                .into_iter()
+                .map(|(p, r)| (GridPos(p), Transform::from_translation(p.as_vec3() * 0.5).with_rotation(r))),
+        );
+        world
+    }
+
+    // The original move-by-move ECS path is the reference for instant batches.
+    fn apply_reference(cubies: &mut Query<(&mut GridPos, &mut Transform)>, moves: &[CubeMove]) {
+        for mv in moves {
+            for (mut gp, mut tf) in cubies.iter_mut() {
+                let mut p = gp.0;
+                let mut r = tf.rotation;
+                apply_to(&mut p, &mut r, mv);
+                if p != gp.0 || r != tf.rotation {
+                    gp.0 = p;
+                    tf.translation = p.as_vec3() * 0.5;
+                    tf.rotation = r;
+                }
+            }
+        }
+    }
+
+    fn assert_same_scene(reference: &mut World, batch: &mut World) {
+        assert_eq!(reference.entities().len(), batch.entities().len());
+        let mut query = reference.query::<(&GridPos, &Transform)>();
+        let mut other = batch.query::<(&GridPos, &Transform)>();
+        for ((p, tf), (q, other_tf)) in query.iter(reference).zip(other.iter(batch)) {
+            assert_eq!(p, q);
+            assert_eq!(tf.translation, other_tf.translation);
+            // Quaternion signs can differ while representing the same rotation.
+            for axis in AXES {
+                assert_eq!((tf.rotation * axis).round(), (other_tf.rotation * axis).round());
+            }
+        }
+    }
+
+    #[test]
+    fn instant_batches_match_sequential_moves() {
+        use bevy::ecs::system::SystemState;
+        for n in MIN_SIZE..=MAX_SIZE {
+            let mut reference = test_world(n);
+            let mut batch = test_world(n);
+            let mut old = SystemState::<Query<(&mut GridPos, &mut Transform)>>::new(&mut reference);
+            let mut new = SystemState::<Query<(&mut GridPos, &mut Transform)>>::new(&mut batch);
+            let mut moves = crate::scramble::generate(42, n);
+            moves.extend([
+                CubeMove::rotation(0, -1),
+                CubeMove::rotation(2, 2),
+                CubeMove::new(1, max_coord(n) - 2, 1, -2),
+            ]);
+            let inverse: Vec<_> = moves.iter().rev().map(|mv| mv.inverse()).collect();
+            for sequence in [&moves[..], &moves[0..1], &inverse[..], &[]] {
+                apply_reference(&mut old.get_mut(&mut reference), sequence);
+                apply_moves_instant(&mut new.get_mut(&mut batch), sequence);
+                assert_same_scene(&mut reference, &mut batch);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual CPU benchmark"]
+    fn benchmark_instant_batches() {
+        use bevy::ecs::system::SystemState;
+        use std::time::Instant;
+        for (n, sequences) in [(3, 1), (10, 1), (20, 1), (20, 5)] {
+            let moves: Vec<_> = (0..sequences).flat_map(|seed| crate::scramble::generate(seed, n)).collect();
+            let mut reference = test_world(n);
+            let mut batch = test_world(n);
+            let mut old = SystemState::<Query<(&mut GridPos, &mut Transform)>>::new(&mut reference);
+            let mut new = SystemState::<Query<(&mut GridPos, &mut Transform)>>::new(&mut batch);
+            let mut before = Vec::new();
+            let mut after = Vec::new();
+            for run in 0..11 {
+                let mut measure_reference = || {
+                    let start = Instant::now();
+                    apply_reference(&mut old.get_mut(&mut reference), &moves);
+                    start.elapsed().as_secs_f64() * 1000.0
+                };
+                let mut measure_batch = || {
+                    let start = Instant::now();
+                    apply_moves_instant(&mut new.get_mut(&mut batch), &moves);
+                    start.elapsed().as_secs_f64() * 1000.0
+                };
+                let (sequential, batched) = if run % 2 == 0 {
+                    (measure_reference(), measure_batch())
+                } else {
+                    let batched = measure_batch();
+                    (measure_reference(), batched)
+                };
+                assert_same_scene(&mut reference, &mut batch);
+                if run >= 2 {
+                    before.push(sequential);
+                    after.push(batched);
+                }
+            }
+            before.sort_by(f64::total_cmp);
+            after.sort_by(f64::total_cmp);
+            println!(
+                "{n}x{n}, {} moves: median {:.3} -> {:.3} ms ({:.2}x), ranges {:.3}–{:.3} / {:.3}–{:.3} ms",
+                moves.len(),
+                before[4],
+                after[4],
+                before[4] / after[4],
+                before[0],
+                before[8],
+                after[0],
+                after[8]
+            );
         }
     }
 

@@ -25,7 +25,7 @@ A 3D Rubik's Cube you can play, time and learn in the browser. The cube is a Bev
   - Opt-in with just a nickname.
   - The server **replays your moves** on the day's scramble and ranks only solves that really solve the cube.
   - Results recorded offline are published once you're back online.
-- **Algorithm trainer**: all 21 PLL and 57 OLL cases plus patterns, with a random AUF for recognition, per-case stats and "show me".
+- **Algorithm trainer**: all 21 PLL and 57 OLL cases plus patterns, with top-layer previews generated from the actual case setup, a random AUF for recognition, searchable cases, per-category completion, per-case stats, adaptive practice and "show me". Practice prioritizes unsolved cases, then the least practiced, using the slower personal best to break ties.
 - **Algorithm lab**: write any sequence, then run it, set it up, invert it or share it as a link.
 - **23 achievements**, a solved screen with your PB and ao5, confetti, sound and haptics.
 - **Share links** for a scramble, an algorithm or the current state (`#scramble=…`, `#alg=…`, `#state=…`, `#daily`), with Web Share on phones.
@@ -54,7 +54,7 @@ The site is static apart from the leaderboard API, and all of it is treated as a
 
 ## Engineering notes
 
-- **Integer move engine.** Grid positions are integers and every quarter turn is an exact lattice rotation. Orientations are snapped back to 90° multiples after each animation, so a thousand moves later the cube is still exact, and the history can be stored as compact integers.
+- **Integer move engine.** Grid positions are integers and every quarter turn is an exact lattice rotation. Orientations are snapped back to 90° multiples after each animation. Instant setups and saved histories accumulate rotations on an integer basis, updating each cubie's transform once per sequence. The cube remains exact and the history can be stored as compact integers.
 - **Drag detection with real geometry.** A screen ray is cast against the cubies' AABBs. The hit face's normal limits the candidate axes to the two lying in that face, and the drag direction picks between them.
 - **State extraction for the solver.** Each cubie's home position is recovered from its orientation (`home = q⁻¹ · pos`). The 54-facelet string uses the *current* centers, which is why slice moves solve correctly.
 - **Framing.** The page reports how much of the screen its UI covers, and the camera frames the cube in the free band, easing over when the keypad or the player opens. Lights are attached to the camera, so every angle shows three clearly shaded faces.
@@ -62,6 +62,8 @@ The site is static apart from the leaderboard API, and all of it is treated as a
 - **Geometry.** Rounded cubies and stickers are built at startup; their detail drops with cube size so every size stays under 40k triangles.
 
 Native unit tests cover the move algebra, notation parser, scrambles, persistence codec, bridge parsing, camera fit and solver round-trips (`cargo test`). Node tests cover statistics, averages, validation, CSV escaping and the leaderboard client (`node --test`). The Gleam suite covers scramble vectors shared with the engine, replay, validation, the store and the HTTP API (`gleam test`).
+
+The [instant move benchmark](docs/benchmarks/instant-moves.md) compares batched sequences against the original sequential ECS path.
 
 ## Tech stack
 
